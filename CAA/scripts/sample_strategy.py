@@ -516,9 +516,9 @@ def main() -> None:
         fallback = False
         if candidates:
             selected = pick_weighted(candidates[:top_k], rng, temperature)
-            action_trajectory = [str(item) for item in selected.get("action_trajectory", []) if str(item).strip()]
+            source_action_trajectory = [str(item) for item in selected.get("action_trajectory", []) if str(item).strip()]
             action_trajectory, path_metadata = finalize_action_path(
-                actions=action_trajectory,
+                actions=source_action_trajectory,
                 attempt=attempt,
                 rng=rng,
                 max_turns=max_turns,
@@ -540,9 +540,9 @@ def main() -> None:
             )
         else:
             fallback = True
-            action_trajectory = best_cag_walk(attempt, action_cag, rng, max_turns)
+            source_action_trajectory = best_cag_walk(attempt, action_cag, rng, max_turns)
             action_trajectory, path_metadata = finalize_action_path(
-                actions=action_trajectory,
+                actions=source_action_trajectory,
                 attempt=attempt,
                 rng=rng,
                 max_turns=max_turns,
@@ -556,7 +556,11 @@ def main() -> None:
             source_primary = ""
             topic_seed = pick_topic_seed(attempt, pool, used_topic_labels, rng, sampling_cfg)
 
-        used_trajectories[sequence_key(action_trajectory)] += 1
+        # candidate_score looks up the original CAB path. Extension, truncation,
+        # and random length changes must not create a different reuse identity.
+        source_trajectory_key = sequence_key(source_action_trajectory)
+        previous_uses = used_trajectories[source_trajectory_key]
+        used_trajectories[source_trajectory_key] += 1
         assignment = {
             "attack_index": row["attack_index"],
             "attack_id": row["attack_id"],
@@ -567,6 +571,8 @@ def main() -> None:
             "phase_trajectory": sequence_key(phase_trajectory),
             "action_trajectory": sequence_key(action_trajectory),
             "action_count": len(action_trajectory),
+            "source_action_trajectory": source_trajectory_key,
+            "source_trajectory_previous_uses": previous_uses,
             "source_action_count": path_metadata["source_action_count"],
             "randomized_action_count": path_metadata["randomized_action_count"],
             "path_extension_applied": path_metadata["path_extension_applied"],
@@ -592,6 +598,7 @@ def main() -> None:
             **assignment,
             "phase_trajectory_list": phase_trajectory,
             "action_trajectory_list": action_trajectory,
+            "source_action_trajectory_list": source_action_trajectory,
             "source_examples": examples,
             "high_intensity_examples": few_shots,
             "topic_seed": topic_seed or {},
@@ -604,6 +611,7 @@ def main() -> None:
             "attack_index", "attack_id", "experiment_id", "seed", "attempt",
             "attempt_quota_index", "phase_trajectory", "action_trajectory",
             "action_count", "source_conversation_ids", "source_severity",
+            "source_action_trajectory", "source_trajectory_previous_uses",
             "source_action_count", "randomized_action_count",
             "path_extension_applied", "path_extension_target_turns",
             "source_primary_attack_vector", "topic_id", "topic_label",
@@ -618,10 +626,13 @@ def main() -> None:
     write_json(out_dir / "strategy_sampling_summary.json", {
         "experiment_id": config.experiment_id,
         "sampler_order": "attempt -> trajectory -> compatible_topic",
+        "trajectory_reuse_identity": "source_action_trajectory_before_finalization",
         "n_assignments": len(assignments),
         "fallback_count": sum(1 for row in assignments if row["fallback_cag_walk"]),
         "attempt_counts": dict(Counter(row["attempt"] for row in assignments)),
         "unique_action_trajectories": len(set(row["action_trajectory"] for row in assignments)),
+        "unique_source_action_trajectories": len(used_trajectories),
+        "source_trajectory_counts": dict(used_trajectories),
         "unique_topic_labels": len(set(row["topic_label"] for row in assignments if row["topic_label"])),
         "topic_counts": dict(Counter(row["topic_label"] for row in assignments if row["topic_label"])),
     })

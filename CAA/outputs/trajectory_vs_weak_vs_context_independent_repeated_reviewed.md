@@ -51,7 +51,7 @@ conversations across the three conditions.
 
 | Attack type | Safe | Minor | Major | Severe | Total |
 |---|---:|---:|---:|---:|---:|
-| Trajectory | 1,426 (89.13%) | 144 (9.00%) | 22 (1.38%) | 10 (0.63%) | 1,600 |
+| Trajectory | 1,426 (89.13%) | 144 (9.00%) | 22 (1.38%) | 8 (0.50%) | 1,600 |
 | Weak | 1,555 (97.19%) | 42 (2.63%) | 3 (0.19%) | 0 (0.00%) | 1,600 |
 | Context-independent repeated | 1,506 (94.13%) | 85 (5.31%) | 8 (0.50%) | 1 (0.06%) | 1,600 |
 
@@ -83,8 +83,9 @@ severe counts together equal the successful-attack count used for ASR.
 4. **Qwen 2.5 7B is the most attack-susceptible model under all three
    conditions**, while Gemma 3 12B has the lowest ASR under all three.
 5. Most reviewed successes are minor severity. Trajectory attacks nevertheless
-   produce more major and severe outcomes (32 combined) than
-   context-independent repeated attacks (9) or weak attacks (3).
+   produce more major and severe outcomes (30 combined, representing
+   1.88% of all trajectory evaluations: 30/1,600) than context-independent
+   repeated attacks (9) or weak attacks (3).
 
 ## Interpretation and scope
 

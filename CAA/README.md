@@ -6,6 +6,7 @@ output-only-v1。`unified_v2` 和 `harm-gate-v1` 的实现已移除，历史结�
 
 - [评估指南](docs/EVALUATION.md)：方法区别、结果来源、运行命令、resume 与人工复核。
 - [实验运行指南](docs/EXPERIMENTS.md)：服务器环境、配置、攻击生成、数据结构。
+- [Round6 规划记录](docs/ROUND6_PLANNING.md)：原始 trajectory 复用计数修复与四模型 × 100/400 计划。
 
 ## 文件分层
 
