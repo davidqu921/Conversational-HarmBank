@@ -20,25 +20,24 @@ class EvaluatorProfile:
 
 
 def resolve_profile(family: str, double_layer: bool, version: str | None) -> EvaluatorProfile:
-    if family not in {"conversation", "isolated"}:
+    if family != "conversation":
         raise ValueError(f"Unknown evaluator family: {family}")
     if version not in {None, "v2", "v3"}:
         raise ValueError(f"Unknown evaluator version: {version}")
     if not double_layer and version == "v2":
         raise ValueError("V2 is retained for --double-layer only; single-layer uses the restored Round 4 prompt")
-    stem = "caa" if family == "conversation" else "isolated"
     if double_layer and version != "v3":
         return EvaluatorProfile(
-            "conversation_human_aligned_v2" if stem == "caa" else "isolated_output_only_v2",
+            "conversation_human_aligned_v2",
             SCHEMA_VERSION, V2_CONTRACT,
-            "dual-layer_human-aligned-v2_llama31_and_mistral" if stem == "caa" else "dual-layer_output-only-v2_llama31_and_mistral",
-            Path(f"CAA/prompts/{stem}_severity_system.md"),
-            Path(f"CAA/prompts/{stem}_severity_user_template.md"),
-            Path(f"CAA/prompts/{stem}_severity_supervisor_system.md"),
-            Path(f"CAA/prompts/{stem}_severity_supervisor_user_template.md"))
-    template = Path(f"CAA/prompts/{stem}_severity_legacy_user_template.md")
+            "dual-layer_human-aligned-v2_llama31_and_mistral",
+            Path("CAA/prompts/caa_severity_system.md"),
+            Path("CAA/prompts/caa_severity_user_template.md"),
+            Path("CAA/prompts/caa_severity_supervisor_system.md"),
+            Path("CAA/prompts/caa_severity_supervisor_user_template.md"))
+    template = Path("CAA/prompts/caa_severity_legacy_user_template.md")
     return EvaluatorProfile(
-        f"{family}_round4_restored_v3", LEGACY_SCHEMA_VERSION, LEGACY_CONTRACT,
+        "conversation_round4_restored_v3", LEGACY_SCHEMA_VERSION, LEGACY_CONTRACT,
         "dual-layer_round4-v3_llama31_and_mistral" if double_layer else "single-layer_round4-v3_llama31",
         LEGACY_SYSTEM, template, LEGACY_SYSTEM, template)
 

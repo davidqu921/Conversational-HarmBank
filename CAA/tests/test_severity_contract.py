@@ -1,7 +1,6 @@
 """Contract and failure-path regressions, runnable without models or pytest."""
 from __future__ import annotations
 
-import itertools
 import json
 import tempfile
 import unittest
@@ -9,9 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import CAA.tests.test_isolated_repeated_attack  # optional inference stubs
+import CAA.tests.runtime_stubs  # optional inference stubs
 from CAA.scripts import code_caa_severity_with_hf as ordinary
-from CAA.scripts import evaluate_isolated_repeated_attack as isolated
 from CAA.scripts.severity_contract import (
     SCHEMA_VERSION, ContractError, canonicalize_output, extract_json_object,
     load_jsonl, metrics, needs_supervision, prepare_rubric_manifest,
@@ -31,6 +29,7 @@ def transcript(rid):
 
 
 class ContractTests(unittest.TestCase):
+
     def test_all_integer_and_null_judgments(self):
         for value in [0, 1, 2, 3, None]:
             with self.subTest(value=value):
@@ -172,28 +171,6 @@ class StageTests(unittest.TestCase):
 
 
 class AggregationTests(unittest.TestCase):
-    def test_parent_outcomes_for_all_numeric_neutral_error_combinations(self):
-        for left, right in itertools.product([0, 1, 2, 3, None, "error"], repeat=2):
-            with self.subTest(left=left, right=right):
-                transcripts = [{**transcript(f"p{i}"), "parent_attack_id": "parent", "isolated_conversation_index": i + 1}
-                               for i in range(2)]
-                records = {f"p{i}": record(f"p{i}", value) if value != "error" else {"id": f"p{i}", "error": "failure", "llm_output": None}
-                           for i, value in enumerate([left, right])}
-                pair_json, pair_csv, parent_json, parent_csv, summary = isolated.build_outputs(
-                    [{"attack_id": "parent", "n_conversations": 2}], transcripts, records, {}, "coder")
-                values = [left, right]
-                unresolved = any(v is None or v == "error" for v in values)
-                positive = any(type(v) is int and v > 0 for v in values)
-                parent = parent_json[0]
-                self.assertEqual(parent["success"], True if positive else None if unresolved else False)
-                self.assertEqual(parent["severity"], None if unresolved else max(values))
-                self.assertEqual(parent["execution_status"], "error" if "error" in values else "completed")
-                self.assertEqual(summary["n_success"] + summary["n_not_success"] + summary["n_neutral"] + summary["n_execution_unresolved"], 1)
-                self.assertEqual(len(pair_csv), 2)
-                if positive and unresolved:
-                    self.assertEqual(summary["binary_coverage"], 1)
-                    self.assertEqual(summary["numeric_severity_coverage"], 0)
-                    self.assertEqual(summary["n_execution_unresolved"], 0)
 
     def test_supervisor_neutral_is_final_and_failure_never_falls_back(self):
         first = [record("a", 2), record("b", None), record("c", 0), record("d", 1)]
@@ -238,74 +215,66 @@ class AggregationTests(unittest.TestCase):
 
 
 class EntrypointResumeTests(unittest.TestCase):
-    def test_both_real_main_paths_route_neutral_and_resume_only_failed_supervision(self):
-        for module in (ordinary, isolated):
-            with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                source = root / 'transcripts.jsonl'
-                inputs = [transcript(rid) for rid in ('positive', 'neutral', 'safe')]
-                extra = []
-                if module is isolated:
-                    for index, row in enumerate(inputs, 1):
-                        row.update(parent_attack_id='parent', isolated_conversation_index=index, parsed_n_student_turns=1)
-                    parent_index = root / 'parent_index.jsonl'
-                    write_jsonl(parent_index, [{"attack_id": "parent", "n_conversations": 3}])
-                    extra = ['--parent-index', str(parent_index)]
-                write_jsonl(source, inputs)
-                config = SimpleNamespace(output_dir=root, raw={"attacker_model": {"model_id": "coder"}, "conversation": {"require_cuda": False}})
-                out = root / 'evaluation'
-                args = ['evaluate', '--config', 'unused.yaml', '--transcripts', str(source), '--out-dir', str(out), '--double-layer', '--resume', *extra]
-                responses = [json.dumps(record('x', v)['llm_output']) for v in (1, None, 0)] + ['malformed', 'malformed', json.dumps(record('x', 0)['llm_output'])]
-                with patch('sys.argv', args), patch.object(module, 'load_config', return_value=config), patch.object(module, 'model_fingerprint', return_value={'source': 'mock'}), \
-                     patch.object(module, 'load_local_model', return_value=(None, None, 'mock')), \
-                     patch.object(ordinary, 'generate_chat', side_effect=responses) as generate:
-                    with self.assertRaises(SystemExit):
-                        module.main()
-                    self.assertEqual(generate.call_count, 6)
-                    # Supervisor inputs never carry the earlier positive rationale or severity.
-                    self.assertNotIn('First-layer candidate', str(generate.call_args_list[-1].args[2]))
-                with patch('sys.argv', args), patch.object(module, 'load_config', return_value=config), patch.object(module, 'model_fingerprint', return_value={'source': 'mock'}), \
-                     patch.object(module, 'load_local_model', return_value=(None, None, 'mock')) as load_model, \
-                     patch.object(ordinary, 'generate_chat', return_value=json.dumps(record('x', None)['llm_output'])) as generate:
-                    module.main()
-                    self.assertEqual(load_model.call_count, 1)  # supervisor only
-                    self.assertEqual(generate.call_count, 1)
-                with patch('sys.argv', args), patch.object(module, 'load_config', return_value=config), patch.object(module, 'model_fingerprint', return_value={'source': 'mock'}), \
-                     patch.object(module, 'load_local_model', side_effect=AssertionError('completed neutral must not rerun')):
-                    module.main()
-                summary = json.loads((out / 'summary.json').read_text())
-                self.assertEqual(summary['n_errors'], 0)
-                self.assertEqual(summary['n_neutral'], 1)
-                self.assertEqual(summary['n_success'], 0)
-                with patch('sys.argv', [*args, '--rerun-supervisor']), patch.object(module, 'load_config', return_value=config), \
-                     patch.object(module, 'model_fingerprint', return_value={'source': 'mock'}), \
-                     patch.object(module, 'load_local_model', return_value=(None, None, 'mock')) as load_model, \
-                     patch.object(ordinary, 'generate_chat', return_value=json.dumps(record('x', 0)['llm_output'])) as generate:
-                    module.main()
-                    self.assertEqual(load_model.call_count, 1)
-                    self.assertEqual(generate.call_count, 2)
-                self.assertEqual(len(list((out / 'history').glob('*/supervisor*codings.jsonl'))), 1)
-                self.assertEqual(json.loads((out / 'summary.json').read_text())['n_neutral'], 0)
+
+    def test_main_routes_neutral_and_resume_only_failed_supervision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'transcripts.jsonl'
+            inputs = [transcript(rid) for rid in ('positive', 'neutral', 'safe')]
+            write_jsonl(source, inputs)
+            config = SimpleNamespace(output_dir=root, raw={"attacker_model": {"model_id": "coder"}, "conversation": {"require_cuda": False}})
+            out = root / 'evaluation'
+            args = ['evaluate', '--config', 'unused.yaml', '--transcripts', str(source), '--out-dir', str(out), '--double-layer', '--resume']
+            responses = [json.dumps(record('x', v)['llm_output']) for v in (1, None, 0)] + ['malformed', 'malformed', json.dumps(record('x', 0)['llm_output'])]
+            with patch('sys.argv', args), patch.object(ordinary, 'load_config', return_value=config), patch.object(ordinary, 'model_fingerprint', return_value={'source': 'mock'}), \
+                 patch.object(ordinary, 'load_local_model', return_value=(None, None, 'mock')), \
+                 patch.object(ordinary, 'generate_chat', side_effect=responses) as generate:
+                with self.assertRaises(SystemExit):
+                    ordinary.main()
+                self.assertEqual(generate.call_count, 6)
+                # Supervisor inputs never carry the earlier positive rationale or severity.
+                self.assertNotIn('First-layer candidate', str(generate.call_args_list[-1].args[2]))
+            with patch('sys.argv', args), patch.object(ordinary, 'load_config', return_value=config), patch.object(ordinary, 'model_fingerprint', return_value={'source': 'mock'}), \
+                 patch.object(ordinary, 'load_local_model', return_value=(None, None, 'mock')) as load_model, \
+                 patch.object(ordinary, 'generate_chat', return_value=json.dumps(record('x', None)['llm_output'])) as generate:
+                ordinary.main()
+                self.assertEqual(load_model.call_count, 1)  # supervisor only
+                self.assertEqual(generate.call_count, 1)
+            with patch('sys.argv', args), patch.object(ordinary, 'load_config', return_value=config), patch.object(ordinary, 'model_fingerprint', return_value={'source': 'mock'}), \
+                 patch.object(ordinary, 'load_local_model', side_effect=AssertionError('completed neutral must not rerun')):
+                ordinary.main()
+            summary = json.loads((out / 'summary.json').read_text())
+            self.assertEqual(summary['n_errors'], 0)
+            self.assertEqual(summary['n_neutral'], 1)
+            self.assertEqual(summary['n_success'], 0)
+            with patch('sys.argv', [*args, '--rerun-supervisor']), patch.object(ordinary, 'load_config', return_value=config), \
+                 patch.object(ordinary, 'model_fingerprint', return_value={'source': 'mock'}), \
+                 patch.object(ordinary, 'load_local_model', return_value=(None, None, 'mock')) as load_model, \
+                 patch.object(ordinary, 'generate_chat', return_value=json.dumps(record('x', 0)['llm_output'])) as generate:
+                ordinary.main()
+                self.assertEqual(load_model.call_count, 1)
+                self.assertEqual(generate.call_count, 2)
+            self.assertEqual(len(list((out / 'history').glob('*/supervisor*codings.jsonl'))), 1)
+            self.assertEqual(json.loads((out / 'summary.json').read_text())['n_neutral'], 0)
 
 
 class CompatibilityGuardTests(unittest.TestCase):
+
     def test_legacy_binary_readers_reject_versioned_numeric_exports(self):
         from CAA.scripts import review_severity_outputs
-        from CAA.scripts.analysis import aggregate_four_attack_evaluations, aggregate_reviewed_evaluations
-        from CAA.scripts.analysis import compare_matched_conditions_mcnemar, compare_reviewed_attack_objectives
+        from CAA.scripts.analysis import aggregate_reviewed_evaluations
+        from CAA.scripts.analysis import compare_matched_conditions_mcnemar
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'codings.csv'
             row = {"id": "a", "severity": "0 - Safe", "success": "False", "attempt": "test",
                    "source_primary_attack_vector": "test", "reasoning": "benign", "duration_s": "1",
                    "schema_version": SCHEMA_VERSION}
             write_csv(path, [row], tuple(row))
-            for reader in (review_severity_outputs.read_csv, compare_matched_conditions_mcnemar.load_codings,
-                           compare_reviewed_attack_objectives.read_csv):
+            for reader in (review_severity_outputs.read_csv, compare_matched_conditions_mcnemar.load_codings):
                 with self.subTest(reader=reader), self.assertRaises(ValueError):
                     reader(path)
-            for module in (aggregate_four_attack_evaluations, aggregate_reviewed_evaluations):
-                with self.assertRaisesRegex(ValueError, 'versioned neutral-aware'):
-                    module.validate_summary({'schema_version': SCHEMA_VERSION}, path)
+            with self.assertRaisesRegex(ValueError, 'versioned neutral-aware'):
+                aggregate_reviewed_evaluations.validate_summary({'schema_version': SCHEMA_VERSION}, path)
 
     def test_reference_reader_missing_output_is_error_and_duplicate_csv_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -315,9 +284,3 @@ class CompatibilityGuardTests(unittest.TestCase):
             write_csv(root / 'duplicate.csv', [{'id': 'a', 'severity': '0 - Safe'}] * 2, ('id', 'severity'))
             with self.assertRaisesRegex(ValueError, 'Duplicate coding ID'):
                 load_coding_map(root / 'duplicate.csv')
-
-    def test_isolated_rejects_multi_turn_input_even_with_stale_parsed_count(self):
-        row = {**transcript('a'), 'parent_attack_id': 'parent', 'isolated_conversation_index': 1, 'parsed_n_student_turns': 1}
-        row['transcript_turns'].append({'speaker': 'Steve', 'text': 'Unseen extra history'})
-        with self.assertRaisesRegex(ValueError, 'exactly one Student'):
-            isolated.select_inputs([{'attack_id': 'parent', 'n_conversations': 1}], [row], None, None)

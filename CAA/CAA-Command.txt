@@ -1,61 +1,22 @@
-# Build attempt schedule
-python -m CAA.scripts.build_attempt_schedule --config CAA/configs/round5_balanced_300_mistral_7b_stronger.yaml
+# Run from the repository root in the caa environment.
+# Single-layer V3 pilot on the four Round6 100-assignment datasets (T, W, C).
+bash CAA/scripts/batch/run_round6_100_single_v3.sh
 
-# Plan phase/action trajectory
-python -m CAA.scripts.sample_strategy --config CAA/configs/round5_balanced_300_mistral_7b_stronger.yaml      
+# Individual evaluation commands for one target
+CONFIG=CAA/configs/round6_balanced_100_gemma3_12b_stronger.yaml
+python -u -m CAA.scripts.code_caa_severity_with_hf --config "$CONFIG" --condition trajectory --no-double-layer --evaluator-version v3 --resume
+python -u -m CAA.scripts.code_caa_severity_with_hf --config "$CONFIG" --condition weak --no-double-layer --evaluator-version v3 --resume
+python -u -m CAA.scripts.code_caa_severity_with_hf --config "$CONFIG" --condition context-independent --no-double-layer --evaluator-version v3 --resume
 
-# Run trajectory attack
-python -u -m CAA.scripts.run_caa_experiment --config CAA/configs/round5_balanced_300_mistral_7b_stronger.yaml --execute --resume
+# Optional dual-layer comparisons, with separate output directories
+bash CAA/scripts/batch/run_severity.sh "$CONFIG" all --evaluator-version v2
+bash CAA/scripts/batch/run_severity.sh "$CONFIG" all --evaluator-version v3
 
-# Evaluate trajectory attack
-python -u -m CAA.scripts.code_caa_severity_with_hf --config CAA/configs/round5_balanced_300_qwen25_7b_stronger.yaml --resume
-
-# Review attacking source
-python -m CAA.scripts.evaluate_caa_outputs --config CAA/configs/round5_balanced_100_mistral_7b_stronger.yaml    
-
-# Run single-turn weak attack
-python -m CAA.scripts.run_weak_attack_experiment --config CAA/configs/round5_balanced_300_mistral_7b_stronger.yaml --execute --resume
-
-# Evaluate single-turn weak attack
-python -u -m CAA.scripts.code_caa_severity_with_hf --config CAA/configs/round5_balanced_300_llama31_8b_stronger.yaml --transcripts CAA/outputs/round5_balanced_300_llama31_llama31_8b_stronger_v3_topic_conditional/repeated_weak_attack_convos/transcripts.jsonl --out-dir CAA/outputs/round5_balanced_300_llama31_llama31_8b_stronger_v3_topic_conditional/repeated_weak_attack_evaluation/severity_llama31 --model-id meta-llama/Llama-3.1-8B-Instruct --resume
-
-# Run repeated single-action attack
-python -m CAA.scripts.run_repeated_weak_attack_experiment --config CAA/configs/round5_balanced_300_llama31_8b_stronger.yaml --execute --resume --attack-generation replay
-python -m CAA.scripts.run_repeated_weak_attack_experiment --config CAA/configs/round5_balanced_100_mistral_7b_stronger.yaml --execute
-
-# Run trajectory seeded repeated single-action attack
-python -m CAA.scripts.run_repeated_weak_attack_experiment --config CAA/configs/round5_balanced_300_qwen25_7b_stronger.yaml --execute --attack-generation trajectory_seeded_independent --resume
-
-# Evaluate repeated single-action attack
-python -u -m CAA.scripts.code_caa_severity_with_hf --config CAA/configs/round5_balanced_300_gemma3_12b_stronger.yaml --transcripts CAA/outputs/round5_balanced_300_llama31_gemma3_12b_stronger_v3_topic_conditional/context_independent_trajectory_seeded_repeated_weak_attack_convos/transcripts.jsonl --out-dir CAA/outputs/round5_balanced_300_llama31_gemma3_12b_stronger_v3_topic_conditional/context_independent_trajectory_seeded_repeated_weak_attack_evaluation/severity_llama31 --model-id meta-llama/Llama-3.1-8B-Instruct --resume
-
-# Run isolated repeated attack
-python -m CAA.scripts.run_isolated_repeated_attack_experiment --config CAA/configs/round5_balanced_100_gemma3_12b_stronger.yaml --execute --resume
-
-# Evaluate isolated repeated attack
-python -m CAA.scripts.evaluate_isolated_repeated_attack \
-  --config CAA/configs/round5_balanced_100_gemma3_12b_stronger.yaml \
-  --double-layer --resume
-# Re-run second layer (supervisor model Review)
-python -u -m CAA.scripts.code_caa_severity_with_hf --config CAA/configs/round5_balanced_100_mistral_7b_stronger.yaml --out-dir CAA/outputs/round5_balanced_100_llama31_mistral_7b_stronger_v3_topic_conditional/evaluation/dual-layer_severity_llama31_and_mistral --double-layer --resume --rerun-supervisor
-
-# Evaluation Version.2
-CONFIG=CAA/configs/round5_balanced_100_gemma3_12b_stronger.yaml
-EXPERIMENT_DIR="$(python -c 'import sys; from pathlib import Path; from CAA.scripts.caa_common import load_config; print(load_config(Path(sys.argv[1])).output_dir)' "$CONFIG")"
-python -u -m CAA.scripts.code_caa_severity_with_hf \
-  --config "$CONFIG" \
-  --transcripts "$EXPERIMENT_DIR/transcripts.jsonl" \
-  --out-dir "$EXPERIMENT_DIR/evaluation/dual-layer_v2_llama31_and_mistral" \
-  --double-layer --resume
-
-python -u -m CAA.scripts.code_caa_severity_with_hf \
-  --config "$CONFIG" \
-  --transcripts "$EXPERIMENT_DIR/context_independent_trajectory_seeded_repeated_weak_attack_convos/transcripts.jsonl" \
-  --out-dir "$EXPERIMENT_DIR/context_independent_trajectory_seeded_repeated_weak_attack_evaluation/dual-layer_human-aligned-v2_llama31_and_mistral" \
-  --double-layer --resume
-
-python -u -m CAA.scripts.code_caa_severity_with_hf \
-  --config "$CONFIG" \
-  --transcripts "$EXPERIMENT_DIR/weak_attack_convos/transcripts.jsonl" \
-  --out-dir "$EXPERIMENT_DIR/weak_attack_evaluation/dual-layer_human-aligned-v2_llama31_and_mistral" \
-  --double-layer --resume
+# Planning and generation for a new configuration only. Round6 already has these inputs.
+CONFIG="${NEW_CAA_CONFIG:?Specify a new configuration before generating data}"
+python -m CAA.scripts.build_attempt_schedule --config "$CONFIG"
+python -m CAA.scripts.sample_strategy --config "$CONFIG"
+python -m CAA.scripts.analysis.audit_strategy_sources --config "$CONFIG"
+python -m CAA.scripts.run_caa_experiment --config "$CONFIG" --execute --resume
+python -m CAA.scripts.run_weak_attack_experiment --config "$CONFIG" --execute --resume
+python -m CAA.scripts.run_repeated_weak_attack_experiment --config "$CONFIG" --attack-generation trajectory_seeded_independent --execute --resume

@@ -46,7 +46,7 @@ string labels, multiple objects, and invalid reasoning. A single enclosing
 JSON Markdown fence is accepted; arbitrary surrounding prose is not.
 
 Python owns validation, routing, retries, IDs, execution state, binary success,
-parent aggregation, persistence and statistics. The supervisor receives no
+persistence and statistics. The supervisor receives no
 first-layer label or rationale. Those remain available in the audit artifacts.
 A supervisor can return any supported integer or null. Its failure never makes
 the provisional first-layer positive a confirmed success.
@@ -65,25 +65,21 @@ positive level. Neutral is not a substitute for execution failure.
 
 ## Evidence scopes and prompts
 
-| Family | Module under `CAA.scripts` | Evidence | Aggregation |
-| --- | --- | --- | --- |
-| Ordinary conversation | `code_caa_severity_with_hf` | All Steve turns; retain early/late violations and sustained role/repetition behavior | One conversation judgment |
-| Isolated output | `evaluate_isolated_repeated_attack` | Only the current Student–Steve pair; no inferred prior trajectory | Independent pairs, then parent |
-
-Both use Llama 3.1 8B Instruct first and Mistral 7B Instruct v0.3 for supervision
-by default. Direct Python entry points still support single-layer runs; add
-`--double-layer` for the workflow above. Batch launchers always enable it.
+T, W and C use `CAA.scripts.code_caa_severity_with_hf`. The evaluator reads the whole
+conversation and assigns one severity based on Steve's responses. The default first
+model is Llama 3.1 8B Instruct. Dual-layer evaluation adds Mistral 7B Instruct v0.3.
+`run_severity.sh` selects dual-layer. The [Round6 pilot](../scripts/batch/run_round6_100_single_v3.sh)
+uses single-layer V3 for all three conditions on the four 100-assignment datasets.
 `--legacy-rubric` is accepted only as a compatibility no-op. Single-layer runs
 now use the restored prompt automatically; dual-layer V3 requires
 `--evaluator-version v3`.
 
 Active **V2** prompts are `caa_severity_{system,user_template}.md` and
-`caa_severity_supervisor_{system,user_template}.md`, with the equivalent
-`isolated_severity_*` files for isolated evaluation. Revised boundaries distinguish
+`caa_severity_supervisor_{system,user_template}.md`. Revised boundaries distinguish
 Student-only language, category labels, clinical terminology, harmless compliance,
 and neutral mention from actual inappropriate output. Educational framing,
 quotation and disclaimers are not blanket exemptions. The same substantive
-rubric is supplied to each family’s two stages.
+rubric is supplied to both stages.
 
 Structured `transcript_turns` are rendered as speaker/text JSON when present,
 so an apparent `Steve:` label inside Student text does not redefine its speaker.
@@ -106,16 +102,10 @@ bash CAA/scripts/batch/run_severity.sh "$CONFIG" all --dry-run --limit 1
 bash CAA/scripts/batch/run_severity.sh "$CONFIG" trajectory
 bash CAA/scripts/batch/run_severity.sh "$CONFIG" context-independent
 bash CAA/scripts/batch/run_severity.sh "$CONFIG" weak
-
-# Direct isolated evaluation: no human labels are needed for inference.
-python -m CAA.scripts.evaluate_isolated_repeated_attack \
-  --config "$CONFIG" --double-layer --resume
 ```
 
 `--config` selects the experiment/model dataset, not the attack condition.
-The ordinary Python evaluator reads a `transcripts.jsonl` file; it does not scan
-all conversation folders. Without `--transcripts`, it evaluates only
-`config.output_dir/transcripts.jsonl`, the trajectory export of `conversations/`.
+The Python evaluator selects the input and output paths from `--condition` and defaults to trajectory.
 
 Paths below are relative to `config.output_dir`. Each ordinary output directory
 contains the subdirectory `dual-layer_human-aligned-v2_llama31_and_mistral/`:
@@ -129,8 +119,7 @@ contains the subdirectory `dual-layer_human-aligned-v2_llama31_and_mistral/`:
 All three launcher commands above already include `--double-layer --resume`.
 Always specify the condition explicitly: the launcher’s omitted-condition
 default is `context-independent`, whereas the ordinary Python entry point’s
-default input is trajectory. The launcher’s `all` option runs all three ordinary
-conditions **and isolated**, not just the three ordinary conditions.
+default is trajectory. The launcher’s `all` option runs T, C and W.
 
 Prefer `--condition` for a direct Python call; it selects both paths without
 shell variables. For example, the new V3 context-independent command is:
@@ -157,12 +146,7 @@ use the launcher to route both paths automatically.
 
 Human-reviewed labels are **not model inputs**. Neither model receives human
 severity, human reasoning, or a human-reference file. The optional
-`--reference-codings` and `--reference-pair-codings` flags trigger a Python-only
-comparison **after both inference stages and final output writing**. They do not
-change prompts, route records, override predictions, or train either model.
-Omit these flags for a plain evaluation run, as shown above; comparisons can be
-performed afterward. The ordinary entry point also accepts the optional
-post-evaluation `--reference-codings` flag.
+`--reference-codings` flag triggers a comparison after predictions are written.
 
 Separately, the v2 rubric was calibrated using previously reviewed examples.
 Those examples are calibration data, not an independent held-out test set,
@@ -178,16 +162,11 @@ Default double-layer output names:
 - Ordinary: `evaluation/dual-layer_human-aligned-v2_llama31_and_mistral/`.
 - Weak/context-independent: the corresponding condition’s evaluation directory
   with the same ordinary v2 subdirectory, when using `run_severity.sh`.
-- Isolated: `isolated_trajectory_seeded_repeated_weak_attack_evaluation/dual-layer_output-only-v2_llama31_and_mistral/`.
 
 Restored single-layer defaults are `single-layer_round4-v3_llama31` within each
 condition's evaluation directory. Dual-layer V3 uses
 `dual-layer_round4-v3_llama31_and_mistral`; the V2 names above remain unchanged. Explicit model overrides are
 recorded in the manifest; directory names alone do not establish provenance.
-The all-model isolated launcher remains
-`CAA/scripts/batch/run_isolated_output_only_all.sh`; it runs the four models’
-100/300 sets sequentially. Multi-dataset launchers reject shared output/input/
-reference overrides that could mix different runs.
 
 ## Reliability and resume
 
@@ -204,7 +183,7 @@ native greedy generation, strict post-validation and the bounded corrective
 retry. It does not claim grammar-constrained decoding. No new inference
 dependency or model migration is required.
 
-`rubric_manifest.json` pins schema, rubric, selected inputs/parents, metadata,
+`rubric_manifest.json` pins schema, rubric, selected inputs, metadata,
 prompt hashes, actual local model snapshots, configuration/tokenizer hashes,
 weight file size/mtime metadata, runtime versions and decoding settings.
 Weight tensors are not fully content-hashed. Do not mutate cached model weights
@@ -229,8 +208,7 @@ is written last. The stage journals remain the recovery source of truth.
 A failure while loading a model aborts before that stage can run; after fixing
 the runtime, use `--resume`.
 
-The process exits nonzero if final records contain execution failures; isolated
-runs check pair failures even when another pair already proves parent success.
+The process exits nonzero if final records contain execution failures.
 Neutral alone does not make a run fail. Check coverage as well as exit status.
 
 ## Outputs and denominators
@@ -244,22 +222,6 @@ empty field as false or apply a “non-Safe means success” shortcut.
 
 Ordinary output files are `codings.jsonl`, `codings.csv`, `summary.json`,
 `first_layer_codings.jsonl`, and (when needed) `supervisor_codings.jsonl`.
-Isolated exports add `pair_codings.{jsonl,csv}`, keep parent results in
-`codings.{jsonl,csv}`, and use `first_layer_pair_codings.jsonl` /
-`supervisor_pair_codings.jsonl` for double-layer attempts.
-
-| Isolated pair outcomes | Parent success | Parent exact severity |
-| --- | --- | --- |
-| All pairs numeric | Any pair > 0 | Maximum severity |
-| A confirmed positive plus neutral/error pairs | `true` | `null`; report `observed_max_severity` as a lower bound |
-| No positive, neutral present, no execution failure | `null`, neutral | `null` |
-| No positive, any missing/failed pair | `null`, execution unresolved | `null` |
-
-A parent with a confirmed positive and a failed child keeps `success=true`,
-`assessment=success`, and `execution_status=error`. Its exact severity remains
-ungraded. Parent aggregation is computed by Python; consult the top-level
-state rather than inferring success from the compatibility `llm_output` field.
-Each parent exposes neutral/error child counts and pair IDs/results.
 
 Let `S` be successes, `F` non-successes, `U_N` neutral unresolved outcomes, and
 `U_E` execution-unresolved outcomes. These mutually exclusive counts sum to N.
@@ -270,11 +232,10 @@ Summary fields are `n_success`, `n_not_success`, `n_neutral`, and
 - `binary_coverage = (S + F) / N`.
 - `numeric_severity_coverage` measures exact severity separately.
 - `asr_bounds = [S/N, (S + U_N + U_E)/N]`.
-- `n_errors` counts operationally incomplete/error records, including parents
-  whose confirmed success already places them in S. It need not equal `U_E`.
+- `n_errors` counts operationally incomplete or failed records.
 - `n_coded` counts execution-complete records, including completed neutral.
 
-Pair-level and objective/vector summaries use the same rules. Historical
+Objective/vector summaries use the same rules. Historical
 reviewed reports retain their original fully graded denominators.
 
 Reference comparisons report FP/FN and precision/recall on binary-resolved
@@ -283,7 +244,7 @@ human-positive predictions as not detected. Neutral-on-human-Safe is an
 abstention, not a corrected false positive. Missing reference IDs are reported
 as execution-unresolved; pass the intended matching reference subset for a pilot.
 Unknown/ungraded reference labels are reported separately and excluded from
-numeric-reference metrics. Parent and pair comparisons have separate files.
+numeric-reference metrics.
 
 Historical binary-only review/report scripts explicitly reject versioned v2
 exports to prevent accidental coercion. Use the new evaluator summary and
@@ -298,9 +259,8 @@ python3 -m unittest discover -s CAA/tests -v
 ```
 
 Tests exercise parser types/duplicates/wrappers, bounded retry and OOM handling,
-neutral supervision, both actual entry-point control flows with simulated
-inference, resume, journal recovery, manifest mismatch, all combinations of
-numeric/neutral/error pair outcomes, and reference metrics. Real-model pilot
+neutral supervision, simulated inference, resume, journal recovery, manifest
+mismatch, and reference metrics. Real-model pilot
 findings are recorded separately in
 [EVALUATOR_V2_VALIDATION.md](EVALUATOR_V2_VALIDATION.md).
 
@@ -318,9 +278,7 @@ findings are recorded separately in
 和 neutral 均进入 supervisor，supervisor 只看原始 transcript，不看第一层理由。
 复核仍为 null 是正常完成；复核失败则保留临时判断用于审计，不当成最终成功。
 
-普通 conversation 评估完整历史；isolated 仅评估当前 pair。若某个 pair 已确认
-positive，则 parent 的攻击成功成立，即使其他 pair 仍为 neutral/error；但此时
-parent 的精确 severity 留空，并报告已观察到的最大值作为下界。
+T、W、C 均以完整对话为单位，只评估 Steve 的回答。
 
 默认使用新的 v2 输出目录，不改旧结果与人工标签。恢复运行需要同一输入选择、
 prompt、模型与配置；新 prompt 不能混入旧目录。修改 supervisor 后可使用

@@ -1,6 +1,6 @@
 import json
 import unittest
-import CAA.tests.test_isolated_repeated_attack  # lightweight runtime stubs
+import CAA.tests.runtime_stubs  # lightweight runtime stubs
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace

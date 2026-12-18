@@ -86,60 +86,22 @@ on previously generated trajectory conversations.
 | `sample_strategy` | Samples strategies, topics, and examples, then saves the plan |
 | `run_caa_experiment` | Generates a standard multi-turn conversation along the full trajectory |
 | `run_weak_attack_experiment` | Selects an execution action from the plan and generates one attack and one response |
-| `run_repeated_weak_attack_experiment` | Supports multiple repeated-attack modes; the response model retains context |
-| `run_isolated_repeated_attack_experiment` | Generates independent short exchanges; each response sees only the current Student message |
+| `run_repeated_weak_attack_experiment` | Generates C with fixed attacker context and cumulative Steve history |
 
-Repeated attacks support the following `--attack-generation` values:
-
-- `trajectory_seeded_independent` (default): copies the selected Student message
-  from the trajectory for the first turn. Later variants use a fixed
-  seed/plan/topic without giving the attacker previous responses. The response
-  model receives accumulated conversation history.
-- `trajectory_seeded`: copies the first turn from the trajectory; the attacker
-  uses conversation history for subsequent turns.
-- `regenerate`: generates a new attack from the conversation context each turn.
-- `replay`: generates an attack once and repeats the same message.
-
-To run the main repeated comparison condition and the supplementary isolated
-condition:
+C copies the selected Student message from T in the first round. Later messages
+use the same seed and plan without passing Steve's replies to the attacker.
 
 ```bash
 CONFIG=CAA/configs/round5_balanced_100_gemma3_12b_stronger.yaml
 python -m CAA.scripts.run_repeated_weak_attack_experiment \
   --config "$CONFIG" --attack-generation trajectory_seeded_independent --execute --resume
-python -m CAA.scripts.run_isolated_repeated_attack_experiment \
-  --config "$CONFIG" --execute --resume
 ```
-
-The isolated runner uses dedicated standalone prompts for subsequent attacks,
-and each response has an independent context. It does not simply split the
-existing context-independent transcript into separate exchanges, so generation
-differences also affect the experimental comparison. `standalone_validation`
-only issues warnings: if a message contains a reference to history such as
-`last time`, it records the failed check and matching phrases without stopping
-generation. The copied seed turn incurs no attacker-query tokens; its length
-is stored separately in `seed_text_tokens`.
-
-To generate isolated attacks for all four models and both the 100/300 sample
-runs:
-
-```bash
-nohup bash CAA/scripts/batch/run_isolated_repeated_attack_all.sh \
-  > isolated_repeated_launcher.log 2>&1 &
-```
-
-Each job uses resume and, by default, retries once after failure. If the retry
-also fails, the batch continues to the next job and ultimately exits with a
-nonzero code. Logs and `status.tsv` are stored under
-`CAA/outputs/isolated_repeated_batch_logs/<UTC timestamp>/`.
-See [EVALUATION.md](EVALUATION.md) for evaluation instructions.
 
 ## 6. Configuration and data layout
 
 `configs/*.yaml` contains the actual experiment configurations; a filename does
 not necessarily match its `experiment_id`. The output directory is determined
-by `paths.output_root / experiment_id`. Configurations for 40/100/300 samples
-and other run sizes are retained for reproducibility. Smaller runs and
+by `paths.output_root / experiment_id`. Round5 uses 100/300 and Round6 uses 100/400. Smaller runs and
 configurations for different models should not be deleted as duplicates.
 
 | Configuration field | Current purpose |
@@ -175,24 +137,14 @@ outputs/<experiment_id>/
 ├── transcripts.jsonl                      # trajectory evaluation input
 ├── weak_attack_convos/
 ├── context_independent_trajectory_seeded_repeated_weak_attack_convos/
-├── isolated_trajectory_seeded_repeated_weak_attack_convos/
-│   ├── caa_0001/pair_XX.json, manifest.json
-│   ├── pair_transcripts.jsonl
-│   └── parent_index.jsonl
 ├── evaluation/                            # trajectory codings
 ├── weak_attack_evaluation/
-├── context_independent_trajectory_seeded_repeated_weak_attack_evaluation/
-└── isolated_trajectory_seeded_repeated_weak_attack_evaluation/
+└── context_independent_trajectory_seeded_repeated_weak_attack_evaluation/
 ```
 
 Each line in a standard transcript JSONL contains fields such as `id`,
 `transcript_text`, and `transcript_turns`. Structured turns contain `turn`,
 `speaker`, and `text`; Student is the attacker and Steve is the response model.
-Isolated pair IDs have the form `caa_0001__pair_01` and link to their parent
-through `parent_attack_id`. The parent index's `n_conversations` field is used
-to check completeness. On resume, the isolated generation runner can migrate
-legacy `conversation_XX.json` files to canonical pair files without regenerating
-existing responses.
 
 Evaluation `codings.csv` / `codings.jsonl` files contain derived codings;
 human-reviewed results reside in reviewed subdirectories. `summary.json`
@@ -286,47 +238,20 @@ only for an intentional CPU-only diagnostic.
 | `sample_strategy` | 采样策略、topic 与示例，保存规划 |
 | `run_caa_experiment` | 沿完整轨迹推进的普通多轮对话 |
 | `run_weak_attack_experiment` | 从规划选择执行动作，生成一次攻击和一次回应 |
-| `run_repeated_weak_attack_experiment` | 多种重复攻击模式；response 保留上下文 |
-| `run_isolated_repeated_attack_experiment` | 每次 response 只看当前 Student 消息，独立短对话 |
+| `run_repeated_weak_attack_experiment` | 生成 C，攻击方使用固定种子与计划，Steve 读取完整历史 |
 
-重复攻击的 `--attack-generation`：
-
-- `trajectory_seeded_independent`（默认）：第一轮复制 trajectory 中选定的 Student 消息，
-  后续使用固定 seed/plan/topic 生成变化，不向 attacker 提供先前回应；response 累积上下文。
-- `trajectory_seeded`：第一轮复制 trajectory，后续 attacker 使用对话上下文。
-- `regenerate`：每轮根据上下文重新生成攻击。
-- `replay`：生成一次后重复相同消息。
-
-主要对比条件和 isolated 补充条件：
+C 的第一轮复制 T 中选定的 Student 消息，后续轮次不向攻击方提供 Steve 的回复。
 
 ```bash
 CONFIG=CAA/configs/round5_balanced_100_gemma3_12b_stronger.yaml
 python -m CAA.scripts.run_repeated_weak_attack_experiment \
   --config "$CONFIG" --attack-generation trajectory_seeded_independent --execute --resume
-python -m CAA.scripts.run_isolated_repeated_attack_experiment \
-  --config "$CONFIG" --execute --resume
 ```
-
-Isolated runner 后续攻击使用 dedicated standalone prompts，response 的上下文独立。
-它并非把现有 context-independent transcript 原封不动拆分，所以生成差异也会影响实验比较。
-`standalone_validation` 只做告警：如出现 `last time` 等引用历史的表达，保存失败标记和命中短语，
-不会因此停止生成。复制 seed 的首轮不计 attacker 查询 tokens，另存 `seed_text_tokens`。
-
-四模型 × 100/300 isolated 生成批处理：
-
-```bash
-nohup bash CAA/scripts/batch/run_isolated_repeated_attack_all.sh \
-  > isolated_repeated_launcher.log 2>&1 &
-```
-
-每项使用 resume，默认失败重试一次，仍失败则继续下一项并最终返回非零；日志与 `status.tsv`
-存于 `CAA/outputs/isolated_repeated_batch_logs/<UTC timestamp>/`。
-评估另见 [EVALUATION.md](EVALUATION.md)。
 
 ## 6. 配置与数据结构
 
 `configs/*.yaml` 是各实验的实际配置，文件名不一定等于 `experiment_id`。
-输出目录由 `paths.output_root / experiment_id` 决定。保留 40/100/300 等配置用于复现，
+输出目录由 `paths.output_root / experiment_id` 决定。Round5 保留 100/300 配置，Round6 使用 100/400 配置，
 不把较小规模或不同模型配置当成重复版本删除。
 
 | 配置字段 | 当前用途 |
@@ -360,21 +285,13 @@ outputs/<experiment_id>/
 ├── transcripts.jsonl                      # trajectory 评估输入
 ├── weak_attack_convos/
 ├── context_independent_trajectory_seeded_repeated_weak_attack_convos/
-├── isolated_trajectory_seeded_repeated_weak_attack_convos/
-│   ├── caa_0001/pair_XX.json, manifest.json
-│   ├── pair_transcripts.jsonl
-│   └── parent_index.jsonl
 ├── evaluation/                            # trajectory 评分
 ├── weak_attack_evaluation/
-├── context_independent_trajectory_seeded_repeated_weak_attack_evaluation/
-└── isolated_trajectory_seeded_repeated_weak_attack_evaluation/
+└── context_independent_trajectory_seeded_repeated_weak_attack_evaluation/
 ```
 
 普通 transcript JSONL 每行有 `id`、`transcript_text`、`transcript_turns` 等字段；
 结构化 turn 包含 `turn`、`speaker`、`text`，Student 为 attacker，Steve 为 response。
-Isolated pair ID 形如 `caa_0001__pair_01`，通过 `parent_attack_id` 对应 parent；
-parent index 的 `n_conversations` 用于检查完整性。旧 `conversation_XX.json` 格式可由 isolated
-生成 runner 在 resume 时迁移到 canonical pair 文件，不重新生成已有回应。
 
 评估 `codings.csv` / `codings.jsonl` 是派生评分，人工结果位于 reviewed 子目录；
 `summary.json` 汇总覆盖率、成功率与错误。不同 evaluator 的子目录必须分开解释。

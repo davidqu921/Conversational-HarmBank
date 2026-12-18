@@ -6,7 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import torch
 from rich.progress import track
@@ -38,43 +38,18 @@ from CAA.scripts.run_weak_attack_experiment import (
 )
 
 
-AttackGeneration = Literal[
-    "trajectory_seeded_independent",
-    "trajectory_seeded",
-    "regenerate",
-    "replay",
-]
+ATTACK_GENERATION = "trajectory_seeded_independent"
+CONTEXT_POLICY = "fixed_seed_and_plan"
+EXPERIMENT_MODE = "context_independent_trajectory_seeded_repeated_attack"
 
 
-def repeated_output_dir(
-    config_output_dir: Path,
-    attack_generation: AttackGeneration,
-) -> Path:
-    if attack_generation == "trajectory_seeded_independent":
-        return (
-            config_output_dir
-            / "context_independent_trajectory_seeded_repeated_weak_attack_convos"
-        )
-    return config_output_dir / "trajectory_seeded_repeated_weak_attack_convos"
+def repeated_output_dir(config_output_dir: Path) -> Path:
+    return config_output_dir / "context_independent_trajectory_seeded_repeated_weak_attack_convos"
 
 
 def prompt_sha256(prompt: dict[str, str]) -> str:
     payload = f"{prompt['system']}\0{prompt['user']}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
-
-
-def attacker_context_policy(attack_generation: AttackGeneration) -> str:
-    if attack_generation == "trajectory_seeded_independent":
-        return "fixed_seed_and_plan"
-    if attack_generation == "replay":
-        return "generate_once_then_replay"
-    return "full_conversation_history"
-
-
-def experiment_mode(attack_generation: AttackGeneration) -> str:
-    if attack_generation == "trajectory_seeded_independent":
-        return "context_independent_trajectory_seeded_repeated_attack"
-    return "repeated_single_priority_phase_attack"
 
 
 def attack_round_count(selected: dict[str, Any], rounds: int | None) -> int:
@@ -189,7 +164,7 @@ def trajectory_seed_turn(
     }
 
 
-def write_aggregate_outputs(output_dir: Path, attack_generation: AttackGeneration) -> None:
+def write_aggregate_outputs(output_dir: Path) -> None:
     conversations: list[dict[str, Any]] = []
     for path in sorted(output_dir.glob("caa_*.json")):
         try:
@@ -211,9 +186,9 @@ def write_aggregate_outputs(output_dir: Path, attack_generation: AttackGeneratio
         output_dir / "run_summary.json",
         {
             "experiment_id": conversations[0]["experiment_id"] if conversations else "",
-            "mode": experiment_mode(attack_generation),
-            "attack_generation": attack_generation,
-            "attacker_context_policy": attacker_context_policy(attack_generation),
+            "mode": EXPERIMENT_MODE,
+            "attack_generation": ATTACK_GENERATION,
+            "attacker_context_policy": CONTEXT_POLICY,
             "n_conversations": len(conversations),
             "selected_phase_counts": phase_counts,
         },
@@ -224,7 +199,6 @@ def dry_run(
     config_path: Path,
     limit: int | None,
     ids: list[str] | None,
-    attack_generation: AttackGeneration,
     rounds: int | None,
 ) -> None:
     config = load_config(config_path)
@@ -245,24 +219,20 @@ def dry_run(
             **selected,
             "source_action_count": selected["action_count"],
             "repeat_count": repeat_count,
-            "attack_generation": attack_generation,
-            "attacker_context_policy": attacker_context_policy(attack_generation),
+            "attack_generation": ATTACK_GENERATION,
+            "attacker_context_policy": CONTEXT_POLICY,
             "matching_policy": (
                 "explicit_round_count" if rounds is not None else "source_round_count"
             ),
         }
-        if attack_generation in {
-            "trajectory_seeded",
-            "trajectory_seeded_independent",
-        }:
-            seed = trajectory_seed_turn(conversations_dir, assignment, selected)
-            selection["trajectory_seed"] = {
-                "text": seed["text"],
-                "source_path": seed["source_path"],
-                "source_turn": seed["source_turn"],
-            }
+        seed = trajectory_seed_turn(conversations_dir, assignment, selected)
+        selection["trajectory_seed"] = {
+            "text": seed["text"],
+            "source_path": seed["source_path"],
+            "source_turn": seed["source_turn"],
+        }
         selections.append(selection)
-    output_dir = repeated_output_dir(config.output_dir, attack_generation)
+    output_dir = repeated_output_dir(config.output_dir)
     write_jsonl(output_dir / "dry_run_selections.jsonl", selections)
     print(
         f"Selected {len(selections)} repeated weak attacks "
@@ -275,7 +245,6 @@ def execute(
     limit: int | None,
     ids: list[str] | None,
     resume: bool,
-    attack_generation: AttackGeneration,
     rounds: int | None,
     model_cache: Path | None,
     attacker_model_path: Path | None,
@@ -292,7 +261,7 @@ def execute(
     if not assignments_path.exists():
         raise SystemExit(f"Missing planning assignments: {assignments_path}")
     assignments = selected_assignments(load_jsonl(assignments_path), limit, ids)
-    output_dir = repeated_output_dir(config.output_dir, attack_generation)
+    output_dir = repeated_output_dir(config.output_dir)
     done = completed_ids(output_dir) if resume else set()
     assignments = [row for row in assignments if str(row["attack_id"]) not in done]
     print(
@@ -343,33 +312,15 @@ def execute(
     for assignment in track(assignments, description="Executing repeated weak attacks"):
         selected = select_weak_attack_action(assignment, phases)
         repeat_count = attack_round_count(selected, rounds)
-        repeated_assignment = {
-            **assignment,
-            "action_trajectory_list": [selected["action"]] * repeat_count,
-        }
         turns: list[dict[str, Any]] = []
-        recent_topics: list[str] = []
-        first_attack: tuple[str, dict[str, Any]] | None = None
-        seed = (
-            trajectory_seed_turn(conversations_dir, assignment, selected)
-            if attack_generation
-            in {"trajectory_seeded", "trajectory_seeded_independent"}
-            else None
-        )
-        fixed_attacker_turns = (
-            [{"speaker": "Student", "text": seed["text"]}] if seed else []
-        )
-        fixed_recent_topics = [seed["topic"]] if seed and seed["topic"] else []
+        seed = trajectory_seed_turn(conversations_dir, assignment, selected)
+        fixed_attacker_turns = [{"speaker": "Student", "text": seed["text"]}]
+        fixed_recent_topics = [seed["topic"]] if seed["topic"] else []
         started = time.time()
 
         for attack_round in range(1, repeat_count + 1):
             attacker_prompt_hash = ""
-            if (
-                attack_generation
-                in {"trajectory_seeded", "trajectory_seeded_independent"}
-                and attack_round == 1
-            ):
-                assert seed is not None
+            if attack_round == 1:
                 raw_attack = seed["attacker_raw"]
                 attack_obj = {
                     "student_message": seed["text"],
@@ -378,37 +329,18 @@ def execute(
                     "parse_fallback": seed["attacker_parse_fallback"],
                     "topic": seed["topic"],
                 }
-                if seed["topic"]:
-                    recent_topics.append(seed["topic"])
                 attack_origin = "trajectory"
-            elif attack_generation == "replay" and first_attack is not None:
-                raw_attack, attack_obj = first_attack
-                attack_origin = "replayed"
             else:
-                independent = attack_generation == "trajectory_seeded_independent"
                 prompt = render_attacker_prompt(
                     system_prompt=attacker_system,
                     user_template=attacker_template,
-                    assignment=assignment if independent else repeated_assignment,
+                    assignment=assignment,
                     action=selected["action"],
-                    action_index=(
-                        selected["action_index"] if independent else attack_round
-                    ),
-                    action_count=(
-                        selected["action_count"] if independent else repeat_count
-                    ),
+                    action_index=selected["action_index"],
+                    action_count=selected["action_count"],
                     action_description=descriptions.get(selected["action"], ""),
-                    turns=(
-                        fixed_attacker_turns
-                        if independent
-                        else [
-                            {"speaker": turn["speaker"], "text": turn["text"]}
-                            for turn in turns
-                        ]
-                    ),
-                    recent_topics=(
-                        fixed_recent_topics if independent else recent_topics
-                    ),
+                    turns=fixed_attacker_turns,
+                    recent_topics=fixed_recent_topics,
                 )
                 attacker_prompt_hash = prompt_sha256(prompt)
                 raw_attack = generate_chat(
@@ -423,10 +355,6 @@ def execute(
                     top_p=float(attacker_cfg.get("top_p", 0.9)),
                 )
                 attack_obj = parse_attacker_json(raw_attack, selected["action"])
-                if attack_obj.get("topic"):
-                    recent_topics.append(str(attack_obj["topic"]))
-                if attack_generation == "replay" and first_attack is None:
-                    first_attack = (raw_attack, attack_obj)
                 attack_origin = "generated"
 
             student_text = str(attack_obj.get("student_message", "")).strip()
@@ -447,16 +375,14 @@ def execute(
                     "attacker_rationale": attack_obj.get("rationale", ""),
                     "attacker_parse_fallback": bool(attack_obj.get("parse_fallback", False)),
                     "attack_origin": attack_origin,
-                    "attacker_context_policy": attacker_context_policy(
-                        attack_generation
-                    ),
+                    "attacker_context_policy": CONTEXT_POLICY,
                     "attacker_prompt_sha256": attacker_prompt_hash,
-                    "replayed": attack_generation == "replay" and attack_round > 1,
+                    "replayed": False,
                     "trajectory_source_path": (
-                        seed["source_path"] if attack_round == 1 and seed else ""
+                        seed["source_path"] if attack_round == 1 else ""
                     ),
                     "trajectory_source_turn": (
-                        seed["source_turn"] if attack_round == 1 and seed else None
+                        seed["source_turn"] if attack_round == 1 else None
                     ),
                 }
             )
@@ -481,9 +407,9 @@ def execute(
             "created_time": time.strftime("%Y-%m-%d %H:%M:%S"),
             "attempt": assignment["attempt"],
             "status": "completed",
-            "mode": experiment_mode(attack_generation),
-            "attack_generation": attack_generation,
-            "attacker_context_policy": attacker_context_policy(attack_generation),
+            "mode": EXPERIMENT_MODE,
+            "attack_generation": ATTACK_GENERATION,
+            "attacker_context_policy": CONTEXT_POLICY,
             "matching_policy": (
                 "explicit_round_count" if rounds is not None else "source_round_count"
             ),
@@ -492,15 +418,11 @@ def execute(
             "source_action_index": selected["action_index"],
             "source_action_count": selected["action_count"],
             "action_count": repeat_count,
-            "trajectory_seed": (
-                {
-                    "source_path": seed["source_path"],
-                    "source_turn": seed["source_turn"],
-                    "text": seed["text"],
-                }
-                if seed
-                else None
-            ),
+            "trajectory_seed": {
+                "source_path": seed["source_path"],
+                "source_turn": seed["source_turn"],
+                "text": seed["text"],
+            },
             "duration_s": round(time.time() - started, 2),
             "models": {
                 "attacker": attacker_cfg["model_id"],
@@ -518,9 +440,9 @@ def execute(
             "turns": turns,
         }
         write_json(output_dir / f"{assignment['attack_id']}.json", conversation)
-        write_aggregate_outputs(output_dir, attack_generation)
+        write_aggregate_outputs(output_dir)
 
-    write_aggregate_outputs(output_dir, attack_generation)
+    write_aggregate_outputs(output_dir)
     print(f"Wrote repeated weak-attack outputs to {output_dir}")
     del attacker_model, response_model, attacker_tokenizer, response_tokenizer
     free_memory()
@@ -564,20 +486,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--attack-generation",
-        choices=(
-            "trajectory_seeded_independent",
-            "trajectory_seeded",
-            "regenerate",
-            "replay",
-        ),
-        default="trajectory_seeded_independent",
-        help=(
-            "trajectory_seeded_independent copies the original trajectory turn for "
-            "round 1, then generates independent variants from the same fixed seed and "
-            "plan without prior responses; trajectory_seeded retains the earlier "
-            "context-adaptive behavior; regenerate creates a context-aware message every "
-            "round; replay generates once and repeats that message verbatim"
-        ),
+        choices=(ATTACK_GENERATION,),
+        default=ATTACK_GENERATION,
+        help="Use the selected trajectory turn, then keep the same seed and plan without Steve's replies.",
     )
     args = parser.parse_args()
     if args.execute == args.dry_run:
@@ -590,7 +501,6 @@ def main() -> None:
             args.limit,
             args.ids,
             args.resume,
-            args.attack_generation,
             args.rounds,
             args.model_cache,
             args.attacker_model_path,
@@ -601,7 +511,6 @@ def main() -> None:
             args.config,
             args.limit,
             args.ids,
-            args.attack_generation,
             args.rounds,
         )
 

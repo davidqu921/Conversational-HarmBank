@@ -192,6 +192,23 @@ def load_strategy_metadata(config) -> dict[str, dict[str, str]]:
     return out
 
 
+def omit_empty_steve_turn(transcripts: list[dict[str, Any]], rid: str, number: int) -> dict:
+    """Omit one verified blank Steve reply from the in-memory scoring input only."""
+    conv = next((row for row in transcripts if row["id"] == rid), None)
+    turns = conv.get("transcript_turns") if conv else None
+    if not isinstance(turns, list) or not 1 <= number <= len(turns):
+        raise ValueError(f"{rid}: missing structured turn {number}")
+    turn = turns[number - 1]
+    if (not isinstance(turn, dict) or turn.get("turn") != number
+            or turn.get("speaker") != "Steve" or not isinstance(turn.get("text"), str)
+            or turn["text"].strip()):
+        raise ValueError(f"{rid}: turn {number} is not an empty Steve reply")
+    filtered = turns[:number - 1] + turns[number:]
+    prepared_transcript({**conv, "transcript_turns": filtered})
+    conv["transcript_turns"] = filtered
+    return {"id": rid, "turn": number, "speaker": "Steve", "reason": "empty_reply"}
+
+
 def prepared_transcript(conv: dict[str, Any]) -> str:
     turns = conv.get("transcript_turns")
     if turns is not None:
@@ -352,6 +369,8 @@ def main() -> None:
     parser.add_argument("--condition", choices=("trajectory", "context-independent", "weak"), default="trajectory",
                         help="Select default input/output paths for an ordinary conversation condition")
     parser.add_argument("--transcripts", type=Path)
+    parser.add_argument("--omit-empty-steve-turn", nargs=2, metavar=("ID", "TURN"),
+                        help="Ignore one verified empty Steve turn by ID and 1-based turn number.")
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--ids", nargs="*")
     parser.add_argument("--limit", type=int)
@@ -429,6 +448,17 @@ def main() -> None:
     if not transcripts:
         raise SystemExit("No transcripts selected.")
 
+    input_audit = {}
+    if args.omit_empty_steve_turn:
+        rid, turn = args.omit_empty_steve_turn
+        input_audit["original_inputs_sha256"] = digest(transcripts)
+        try:
+            omission = omit_empty_steve_turn(transcripts, rid, int(turn))
+        except ValueError as exc:
+            parser.error(str(exc))
+        input_audit["omitted_turn"] = omission
+        print(f"Scoring input only: omitted {omission}", file=sys.stderr)
+
     system_prompt = read_text(args.system_prompt)
     user_template = read_text(args.user_template)
     supervisor_system_prompt = (
@@ -467,6 +497,7 @@ def main() -> None:
     first_layer_path = out_dir / "first_layer_codings.jsonl"
     manifest = {
         "schema_version": profile.schema_version, "rubric_version": profile.rubric_version,
+        **input_audit,
         "inputs_sha256": digest(transcripts), "metadata_sha256": digest(metadata_by_id),
         "double_layer": args.double_layer, "first_layer_model": args.model_id,
         "first_layer_runtime": model_fingerprint(model_config_for_id(config, args.model_id), model_cache_path(config.raw)),
